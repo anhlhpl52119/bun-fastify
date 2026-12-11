@@ -1,6 +1,6 @@
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox"
 import closeWithGrace from "close-with-grace"
-import fastify, { type FastifyError, type FastifyReply, type FastifyRequest } from "fastify"
+import fastify, { type FastifyError, type FastifyInstance, type RawServerBase } from "fastify"
 
 import conf from "./config"
 import cache from "./plugins/cache"
@@ -35,14 +35,9 @@ const devLogger = {
 } as const
 
 export const createServer = async () => {
-  const enableHTTP2 = !!(conf.serverTlsCert && conf.serverTlsKey)
-
-  const app = fastify({
+  const { serverTlsCert: cert, serverTlsKey: key } = conf
+  const options = {
     trustProxy: true,
-    ...(enableHTTP2 === true && {
-      // http2: true,
-      https: { allowHTTP1: true, cert: conf.serverTlsCert, key: conf.serverTlsKey },
-    }),
     requestTimeout: conf.requestTimeout,
     keepAliveTimeout: conf.keepAliveTimeout,
     bodyLimit: conf.bodyLimit,
@@ -54,7 +49,16 @@ export const createServer = async () => {
       },
     },
     disableRequestLogging: conf.isTestEnvironment,
-  }).withTypeProvider<TypeBoxTypeProvider>()
+  }
+
+  if (cert && key) {
+    return configureServer(fastify({ ...options, http2: true, https: { allowHTTP1: true, cert, key } }))
+  }
+  return configureServer(fastify(options))
+}
+
+const configureServer = async <Server extends RawServerBase>(instance: FastifyInstance<Server>) => {
+  const app = instance.withTypeProvider<TypeBoxTypeProvider>()
 
   if (conf.isDevEnvironment && Array.isArray(conf.cors.origin)) {
     conf.cors.origin.push(/^https?:\/\/localhost(:\d{1,5})?$/)
@@ -65,7 +69,7 @@ export const createServer = async () => {
   // 4xx keep their message (clients need it); 5xx are logged in full and
   // genericized so internals never leak, with the request id echoed back
   // for log correlation.
-  app.setErrorHandler((error: FastifyError, request: FastifyRequest, reply: FastifyReply) => {
+  app.setErrorHandler<FastifyError>((error, request, reply) => {
     const statusCode = error.statusCode ?? (reply.statusCode >= 400 ? reply.statusCode : 500)
 
     if (statusCode < 500) {
